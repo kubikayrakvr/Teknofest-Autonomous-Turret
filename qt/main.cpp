@@ -3,7 +3,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <cstring>
-#include <sys/stat.h>  // Added for fstat
+#include <sys/stat.h>
 #include <nlohmann/json.hpp>
 
 #include <QApplication>
@@ -16,6 +16,7 @@
 #include <QLabel>
 #include <QImage>
 #include <QPixmap>
+#include <QPaintEvent>
 #include <mutex>
 #include <vector>
 #include <semaphore.h>
@@ -47,14 +48,23 @@ public:
 
         auto *central = new QWidget(this);
         auto *lay = new QVBoxLayout(central);
+        lay->setContentsMargins(0, 0, 0, 0);  // Remove default margins
+        lay->setAlignment(Qt::AlignTop | Qt::AlignLeft);  // Top-left alignment
 
-        statusLabel = new QLabel("Initializing...", this);
-        lay->addWidget(statusLabel);
 
         videoLabel = new QLabel(this);
-        videoLabel->setFixedSize(640, 480);
-        videoLabel->setAlignment(Qt::AlignCenter);
-        lay->addWidget(videoLabel);
+        // Add label with stretch factor to push to top
+        lay->addWidget(videoLabel, 0, Qt::AlignTop | Qt::AlignLeft);
+        lay->addStretch();
+        videoLabel->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+        videoLabel->setScaledContents(true);
+        videoLabel->setFixedSize(1500, 720);
+        // Alignment only affects content inside label
+        videoLabel->setAlignment(Qt::AlignTop | Qt::AlignLeft); 
+
+        statusLabel = new QLabel("Initializing...", this);
+        statusLabel->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+        lay->addWidget(statusLabel, 0, Qt::AlignBottom);
 
         setCentralWidget(central);
 
@@ -66,7 +76,7 @@ public:
         timer->start(16);
 
         auto *paintTimer = new QTimer(this);
-        connect(paintTimer, &QTimer::timeout, this, QOverload<>::of(&BalloonTracker::update));
+        connect(paintTimer, &QTimer::timeout, this, &BalloonTracker::updateDisplay);
         paintTimer->start(33);
     }
 
@@ -77,8 +87,8 @@ public:
     }
 
 protected:
-    void paintEvent(QPaintEvent* /*ev*/) override {
-        QMainWindow::paintEvent(nullptr);
+    void paintEvent(QPaintEvent* event) override {
+        QMainWindow::paintEvent(event);
         if (currentFrame.isNull()) return;
 
         QPainter p(this);
@@ -87,32 +97,19 @@ protected:
         // Draw frame
         QPoint pos = videoLabel->mapTo(this, QPoint(0,0));
         
-        // Fixed: Get the pixmap as a reference instead of a pointer
-        const QPixmap& pixmap = *videoLabel->pixmap();
-        p.drawPixmap(pos, pixmap);
-
-        // Draw boxes
-        int vw = videoLabel->width(), vh = videoLabel->height();
-        std::lock_guard<std::mutex> lock(balloonMutex);
-        for (auto &bd : balloons) {
-            QColor qc(QString::fromStdString(bd.color));
-            if (!qc.isValid()) qc = Qt::gray;
-
-            int x1 = pos.x() + bd.x1 * vw / 640;
-            int y1 = pos.y() + bd.y1 * vh / 480;
-            int x2 = pos.x() + bd.x2 * vw / 640;
-            int y2 = pos.y() + bd.y2 * vh / 480;
-
-            p.setPen(QPen(qc, 2));
-            p.drawRect(x1, y1, x2 - x1, y2 - y1);
-            p.drawText(x1, y1 - 5, QString("ID: %1").arg(bd.id));
+        const QPixmap pixmap = videoLabel->pixmap();
+        if (!pixmap.isNull()) {
+            p.drawPixmap(pos, pixmap);
         }
     }
 
 private slots:
     void readSharedMemory() {
-        readBalloonData();
         readImageData();
+    }
+    
+    void updateDisplay() {
+        update();
     }
 
 private:
@@ -124,9 +121,7 @@ private:
     QLabel* statusLabel;
     QLabel* videoLabel;
     QImage currentFrame;
-    std::vector<BalloonData> balloons;
-    std::mutex balloonMutex;
-    sem_t *semImage;  // Semaphore for image memory
+    sem_t *semImage; 
 
     void initializeBalloonMemory() {
         fdBalloon = shm_open("BalloonTrackingData", O_RDONLY, 0666);
@@ -192,45 +187,6 @@ private:
         }
         if (fdImage >= 0) {
             posixClose(fdImage);
-        }
-    }
-
-    void readBalloonData() {
-        if (!ptrBalloon) return;
-        
-        uint32_t len = 0;
-        memcpy(&len, ptrBalloon, sizeof(len));
-        
-        if (len > 0 && len < 4096-4) {
-            char *jsrc = reinterpret_cast<char*>(ptrBalloon) + 4;
-            std::string js(jsrc, len);
-            
-            try {
-                auto j = json::parse(js);
-                std::vector<BalloonData> tmp;
-                
-                if (j.contains("balloons")) {
-                    for (auto &b : j["balloons"]) {
-                        BalloonData bd;
-                        bd.id = b["id"];
-                        bd.color = b["color"];
-                        bd.x1 = b["x1"];
-                        bd.y1 = b["y1"];
-                        bd.x2 = b["x2"];
-                        bd.y2 = b["y2"];
-                        tmp.push_back(bd);
-                    }
-                }
-                
-                {
-                    std::lock_guard<std::mutex> lock(balloonMutex);
-                    balloons = std::move(tmp);
-                }
-                
-                statusLabel->setText(QString("Tracking %1 balloons").arg(balloons.size()));
-            } catch(...) {
-                statusLabel->setText("JSON parse error");
-            }
         }
     }
 

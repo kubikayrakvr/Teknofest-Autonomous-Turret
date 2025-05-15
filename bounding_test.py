@@ -207,7 +207,7 @@ def improve_balloon_tracking(model_path, video_source=0):
     cv2.destroyAllWindows()
 
 def main():
-    model_path = 'best.pt'
+    model_path = '/home/qb/YoloFolder/11vn_best.pt'
     video_source = 0  # Webcam
     improve_balloon_tracking(model_path, video_source)
 

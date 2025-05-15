@@ -9,6 +9,7 @@ import numpy as np
 import signal
 import atexit
 import time
+import errno 
 
 class SharedMemoryManager:
     def __init__(self, name_balloon="BalloonTrackingData", name_image="ProcessedImageData", size_balloon=4096, size_image=2*1024*1024):  # Increased size
@@ -40,7 +41,7 @@ class SharedMemoryManager:
     def __enter__(self):
         try:
             # Clean up old resources if they exist
-            self._cleanup_existing_resources()
+            self._cleanup_existing()
             
             # Create semaphores first
             self.sem_balloon = posix_ipc.Semaphore(
@@ -83,65 +84,82 @@ class SharedMemoryManager:
             self.cleanup()
             raise RuntimeError(f"Failed to initialize shared memory: {str(e)}")
 
-    def _cleanup_existing_resources(self):
-        """Clean up any existing resources that might be left over"""
-        # Clean up shared memory
-        for name in [self.name_balloon, self.name_image]:
-            try:
-                shm = posix_ipc.SharedMemory(name)
-                shm.unlink()
-            except posix_ipc.ExistentialError:
-                pass
-        
-        # Clean up semaphores
-        for name in [self.sem_balloon_name, self.sem_image_name]:
-            try:
-                sem = posix_ipc.Semaphore(name)
-                sem.unlink()
-            except posix_ipc.ExistentialError:
-                pass
+    def _cleanup_existing(self):
+        try:
+            posix_ipc.unlink_semaphore(self.sem_balloon_name)
+        except posix_ipc.ExistentialError:
+            pass
+        try:
+            old_shm = posix_ipc.SharedMemory(self.name_balloon)
+            old_shm.unlink()
+        except posix_ipc.ExistentialError:
+            pass
+
+        try:
+            posix_ipc.unlink_semaphore(self.sem_image_name)
+        except posix_ipc.ExistentialError:
+            pass
+        try:
+            old_shm = posix_ipc.SharedMemory(self.name_image)
+            old_shm.unlink()
+        except posix_ipc.ExistentialError:
+            pass
 
     def cleanup(self):
-        """Clean up all shared memory and semaphore resources safely"""
-        resources = [
-            # (resource, close_method, unlink_method)
-            (getattr(self, 'mm_balloon', None), 'close', None),
-            (getattr(self, 'mm_image', None), 'close', None),
-            (getattr(self, 'shm_balloon', None), 'close_fd', 'unlink'),
-            (getattr(self, 'shm_image', None), 'close_fd', 'unlink'),
-            (getattr(self, 'sem_balloon', None), 'close', 'unlink'),
-            (getattr(self, 'sem_image', None), 'close', 'unlink')
+        print("\n[Cleanup] Starting resource cleanup...")
+        
+        # Define cleanup order and success messages
+        cleanup_sequence = [
+            (self.mm_balloon, 'close', "Balloon memory map"),
+            (self.mm_image, 'close', "Image memory map"),
+            (self.sem_balloon, 'release', "Balloon semaphore release"),
+            (self.sem_image, 'release', "Image semaphore release"), 
+            (self.sem_balloon, 'close', "Balloon semaphore close"),
+            (self.sem_image, 'close', "Image semaphore close"),
+            (self.shm_balloon, 'unlink', "Balloon shared memory unlink"),
+            (self.shm_image, 'unlink', "Image shared memory unlink")
         ]
 
-        for resource, close_method, unlink_method in resources:
-            if not resource:
-                continue
-                
-            try:
-                # First try to close the resource
-                if close_method:
-                    getattr(resource, close_method)()
-            except Exception as e:
-                print(f"Warning: Failed to close {type(resource).__name__}: {str(e)}")
-                
-            try:
-                # Then try to unlink if applicable
-                if unlink_method:
-                    getattr(resource, unlink_method)()
-            except Exception as e:
-                print(f"Warning: Failed to unlink {type(resource).__name__}: {str(e)}")
-        
+        success_count = 0
+        for resource, method, description in cleanup_sequence:
+            if resource:
+                try:
+                    getattr(resource, method)()
+                    print(f"✓ Successfully {method} {description}")
+                    success_count += 1
+                except Exception as e:
+                    print(f"✗ Failed to {method} {description}: {str(e)}")
+            else:
+                print(f"⚠ {description} was None (already cleaned up?)")
+
         # Clear references
-        self.mm_balloon = None
-        self.shm_balloon = None
-        self.mm_image = None
-        self.shm_image = None
-        self.sem_balloon = None
-        self.sem_image = None
+        self.__dict__.update({
+            'mm_balloon': None,
+            'shm_balloon': None,
+            'mm_image': None,
+            'shm_image': None,
+            'sem_balloon': None,
+            'sem_image': None
+        })
+        print("✓ Cleared all internal references")
+
+        # Summary
+        total_ops = len(cleanup_sequence)
+        print(f"\n[Cleanup Complete] {success_count}/{total_ops} operations successful")
+        if success_count == total_ops:
+            print("✓ Perfect cleanup - all resources released")
+        elif success_count > total_ops/2:
+            print("⚠ Partial cleanup - some resources may linger")
+        else:
+            print("✗ Major cleanup issues - recommend system check")
 
     def __exit__(self, exc_type, exc_val, exc_tb):
         self.cleanup()
     
+    def signal_handler(self, signum, frame):
+        self.cleanup()
+        os._exit(1)
+
     def write_balloon_data(self, track_history):
         """Write balloon tracking data to shared memory"""
         if not self.mm_balloon:
@@ -185,7 +203,7 @@ class SharedMemoryManager:
             # Acquire semaphore lock
             self.sem_image.acquire()
             
-            # Compress image to JPEG format
+            # Change if you want to decrease quality of gui
             success, img_encoded = cv2.imencode('.jpg', processed_image, 
                                             [int(cv2.IMWRITE_JPEG_QUALITY), 90])
             if not success:
@@ -218,6 +236,91 @@ class SharedMemoryManager:
             except Exception as sem_err:
                 print(f"Warning: Failed to release semaphore: {str(sem_err)}")
 
+
+class FrameProcessor:
+    """GPU-accelerated frame processing class"""
+    def __init__(self, model, buffer_size=4):
+        self.model = model
+        self.buffer_size = buffer_size
+        self.frame_queue = Queue(maxsize=buffer_size)
+        self.result_queue = Queue(maxsize=buffer_size)
+        self.processing_thread = None
+        self.running = False
+        
+        # Ensure model is using GPU
+        self.device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+        print(f"Using device: {self.device}")
+        if self.device.type == 'cuda':
+            # Boost CUDA performance
+            torch.backends.cudnn.benchmark = True
+            torch.backends.cudnn.deterministic = False
+    
+    def start(self):
+        """Start the processing thread"""
+        self.running = True
+        self.processing_thread = threading.Thread(target=self._process_frames)
+        self.processing_thread.daemon = True
+        self.processing_thread.start()
+    
+    def stop(self):
+        """Stop the processing thread"""
+        self.running = False
+        if self.processing_thread:
+            self.processing_thread.join(timeout=2.0)
+    
+    def _process_frames(self):
+        """Process frames in a dedicated thread"""
+        while self.running:
+            try:
+                frame = self.frame_queue.get(timeout=1.0)
+                
+                # Convert frame to GPU tensor if using CUDA
+                if self.device.type == 'cuda' and isinstance(frame, np.ndarray):
+                    # Process on GPU
+                    with torch.cuda.amp.autocast():
+                        results = self.model.track(
+                            frame,
+                            persist=True,
+                            show_labels=True,
+                            show_conf=True,
+                            tracker="bytetrack.yaml",
+                            conf=0.4,  # Slightly lowered to detect more
+                            iou=0.45,
+                            augment=True,  # Enable test-time augmentation
+                            verbose=False
+                        )
+                else:
+                    # Fall back to CPU processing
+                    results = self.model.track(
+                        frame,
+                        persist=True,
+                        show_labels=False,
+                        show_conf=False,
+                        tracker="bytetrack.yaml",
+                        conf=0.5,
+                        iou=0.5
+                    )
+                    print("WHAT")
+                
+                self.result_queue.put((frame, results))
+                self.frame_queue.task_done()
+            except Exception as e:
+                print(f"Error in frame processing: {str(e)}")
+    
+    def add_frame(self, frame):
+        """Add a frame to the processing queue"""
+        try:
+            self.frame_queue.put(frame, block=False)
+            return True
+        except:
+            return False
+    
+    def get_result(self, block=True, timeout=1.0):
+        """Get a processed frame result"""
+        try:
+            return self.result_queue.get(block=block, timeout=timeout)
+        except:
+            return None
 
 def improve_balloon_tracking(model_path, video_source=0):
     """Enhanced balloon detection and tracking with color-based filtering"""
@@ -319,9 +422,7 @@ def improve_balloon_tracking(model_path, video_source=0):
                                 thickness=2
                             )
                         
-                        # Display label
-                        cv2.putText(frame, f"{color_label} Balloon", (x1, y1 - 10), 
-                                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 2)
+                        cv2.putText(frame,f"{color_label} id={track_id} x={(x1+x2)/2} y={(y1+y2)/2}",(x1,y1-5),cv2.FONT_HERSHEY_SIMPLEX,0.5,color,2)
             
             # Write data to shared memory
             if track_history:
@@ -330,10 +431,7 @@ def improve_balloon_tracking(model_path, video_source=0):
             # Write processed image to shared memory
             shm_manager.write_image_data(frame)
 
-            # Display results
-            annotated_frame = results[0].plot()
-            combined_frame = cv2.addWeighted(frame, 0.7, annotated_frame, 0.3, 0)
-            cv2.imshow("Enhanced Balloon Tracking", combined_frame)
+            cv2.imshow("Enhanced Balloon Tracking", frame)
             
             if cv2.waitKey(1) & 0xFF == ord('q'):
                 break
@@ -344,7 +442,7 @@ def improve_balloon_tracking(model_path, video_source=0):
 
 
 def main():
-    model_path = '/home/qb/YoloFolder/balloons2/runs/detect/balloon_11v2_tracker4/weights/best.pt'    
+    model_path = '/home/qb/YoloFolder/11vn_best.pt'   
     video_source = 0  # Webcam
     improve_balloon_tracking(model_path, video_source)
 

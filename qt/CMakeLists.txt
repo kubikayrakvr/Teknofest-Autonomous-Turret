@@ -1,23 +1,21 @@
-cmake_minimum_required(VERSION 3.10)
-project(BalloonTracker)
+# CMakeLists.txt
+cmake_minimum_required(VERSION 3.16)
+project(BalloonTracker LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
-
-find_package(Qt5 REQUIRED COMPONENTS Core Gui Widgets Multimedia MultimediaWidgets)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
 set(CMAKE_AUTOMOC ON)
-set(CMAKE_AUTORCC ON)
-set(CMAKE_AUTOUIC ON)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Widgets)
+find_package(nlohmann_json REQUIRED)
 
 add_executable(BalloonTracker main.cpp)
 
-target_link_libraries(BalloonTracker
-    Qt5::Core
-    Qt5::Gui
-    Qt5::Widgets
-    Qt5::Multimedia
-    Qt5::MultimediaWidgets
-    rt           
-    pthread 
+target_link_libraries(BalloonTracker PRIVATE 
+    Qt6::Core 
+    Qt6::Widgets 
+    nlohmann_json::nlohmann_json
+    rt   # For shared memory support
 )
 

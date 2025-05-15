@@ -1,0 +1,3 @@
+/home/qb/YoloFolder/cpp/build/CMakeFiles/yolo_inference.dir
+/home/qb/YoloFolder/cpp/build/CMakeFiles/edit_cache.dir
+/home/qb/YoloFolder/cpp/build/CMakeFiles/rebuild_cache.dir
