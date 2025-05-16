@@ -1,0 +1,5 @@
+/home/qb/YoloFolder/qt/CMakeFiles/BalloonTracker.dir
+/home/qb/YoloFolder/qt/CMakeFiles/edit_cache.dir
+/home/qb/YoloFolder/qt/CMakeFiles/rebuild_cache.dir
+/home/qb/YoloFolder/qt/CMakeFiles/BalloonTracker_autogen_timestamp_deps.dir
+/home/qb/YoloFolder/qt/CMakeFiles/BalloonTracker_autogen.dir
