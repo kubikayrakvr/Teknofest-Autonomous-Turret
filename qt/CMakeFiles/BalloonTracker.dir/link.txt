@@ -1,1 +1,0 @@
-/usr/bin/c++ CMakeFiles/BalloonTracker.dir/BalloonTracker_autogen/mocs_compilation.cpp.o CMakeFiles/BalloonTracker.dir/main.cpp.o -o BalloonTracker  /usr/lib/x86_64-linux-gnu/libQt6Widgets.so.6.4.2 -lrt /usr/lib/x86_64-linux-gnu/libQt6Gui.so.6.4.2 /usr/lib/x86_64-linux-gnu/libQt6Core.so.6.4.2 /usr/lib/x86_64-linux-gnu/libGLX.so /usr/lib/x86_64-linux-gnu/libOpenGL.so 
